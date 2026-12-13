@@ -16,6 +16,7 @@ const en = {
     contact: "Contact",
     projects: "Projects",
     language: "Language",
+    menu: "Menu",
     skip: "Skip to content",
   },
   home: {
@@ -116,6 +117,7 @@ const id: Dictionary = {
     contact: "Kontak",
     projects: "Proyek",
     language: "Bahasa",
+    menu: "Menu",
     skip: "Lewati ke konten",
   },
   home: {
