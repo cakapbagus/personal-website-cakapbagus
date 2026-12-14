@@ -6,12 +6,13 @@ import { env } from "@/lib/env";
 import { matchPrivateCode, matchUploadCode, verifyCloudinaryResponse } from "@/lib/session-core";
 import { grantPrivate, revokePrivate } from "@/lib/session";
 import { limitLogin } from "@/lib/ratelimit";
-import { parseMeta } from "@/lib/projects-core";
+import { formatFromFilename, parseMeta } from "@/lib/projects-core";
 import {
   PROJECTS_TAG,
   apiSecret,
   createUploadTicket,
-  deleteAsset,
+  deleteProject,
+  deleteVersion,
   findProject,
   updateMeta,
   type UploadTicket,
@@ -19,7 +20,7 @@ import {
 
 type CodeError = { ok: false; error: "invalid" | "tooMany" | "server"; retryAfter?: number };
 export type CodeResult = { ok: true } | CodeError;
-export type ManageResult = { ok: true } | CodeError | { ok: false; error: "meta" | "notFound" };
+export type ManageResult = { ok: true } | CodeError | { ok: false; error: "meta" | "notFound" | "format" | "last" };
 type MetaInput = { titleEn: string; titleId: string; date: string; status: string; visibility: string };
 
 async function clientIp(): Promise<string> {
@@ -61,13 +62,22 @@ export async function lockPrivate(): Promise<void> {
 export async function requestUpload(
   code: string,
   input: MetaInput,
-): Promise<{ ok: true; ticket: UploadTicket } | CodeError | { ok: false; error: "meta" }> {
+  fileName: string,
+  replaceId?: string,
+): Promise<{ ok: true; ticket: UploadTicket } | CodeError | { ok: false; error: "meta" | "format" | "notFound" }> {
   const meta = parseMeta(input);
   if (!meta) return { ok: false, error: "meta" };
+  const format = formatFromFilename(String(fileName));
+  if (!format) return { ok: false, error: "format" };
   try {
     const check = await checkUploadCode(code);
     if (!check.ok) return check;
-    return { ok: true, ticket: createUploadTicket(meta) };
+    if (!replaceId) return { ok: true, ticket: createUploadTicket(meta, format) };
+    // Replacing a source: the new file becomes the next revision; older files stay as history.
+    const p = await findProject(replaceId, true);
+    if (!p) return { ok: false, error: "notFound" };
+    const rev = Math.max(...p.versions.map((v) => v.rev)) + 1;
+    return { ok: true, ticket: createUploadTicket(meta, format, { root: p.id, rev }) };
   } catch (e) {
     console.error("[requestUpload]", e);
     return { ok: false, error: "server" };
@@ -101,13 +111,30 @@ export async function editProject(code: string, id: string, input: MetaInput): P
   return { ok: true };
 }
 
+export async function removeVersion(code: string, id: string, rev: number): Promise<ManageResult> {
+  if (!Number.isInteger(rev) || rev < 1) return { ok: false, error: "notFound" };
+  try {
+    const check = await checkUploadCode(code);
+    if (!check.ok) return check;
+    const p = await findProject(id, true);
+    if (!p) return { ok: false, error: "notFound" };
+    if (p.versions.length < 2) return { ok: false, error: "last" };
+    if (!(await deleteVersion(p, rev))) return { ok: false, error: "notFound" };
+  } catch (e) {
+    console.error("[removeVersion]", e);
+    return { ok: false, error: "server" };
+  }
+  updateTag(PROJECTS_TAG);
+  return { ok: true };
+}
+
 export async function removeProject(code: string, id: string): Promise<ManageResult> {
   try {
     const check = await checkUploadCode(code);
     if (!check.ok) return check;
     const p = await findProject(id, true);
     if (!p) return { ok: false, error: "notFound" };
-    await deleteAsset(p);
+    await deleteProject(p);
   } catch (e) {
     console.error("[removeProject]", e);
     return { ok: false, error: "server" };

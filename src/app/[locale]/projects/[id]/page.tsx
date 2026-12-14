@@ -5,14 +5,16 @@ import { hasPrivateAccess } from "@/lib/session";
 import { findProject } from "@/lib/cloudinary";
 import { href, isLocale } from "@/i18n/config";
 import { getDictionary } from "@/i18n/dictionaries";
+import { PptxViewer } from "@/components/PptxViewer";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { robots: { index: false, follow: false } };
 
-type Props = { params: Promise<{ locale: string; id: string }> };
+type Props = { params: Promise<{ locale: string; id: string }>; searchParams: Promise<{ rev?: string }> };
 
-export default async function ProjectViewer({ params }: Props) {
+export default async function ProjectViewer({ params, searchParams }: Props) {
   const { locale, id } = await params;
+  const { rev } = await searchParams;
   if (!isLocale(locale)) notFound();
 
   const p = (await findProject(id)) ?? (await findProject(id, true));
@@ -21,7 +23,10 @@ export default async function ProjectViewer({ params }: Props) {
 
   const t = getDictionary(locale).proj;
   const title = p.title[locale];
-  const src = `/p/${p.id}`;
+  const shown = p.versions.find((v) => String(v.rev) === rev) ?? p.versions[0];
+  const src = `/p/${p.id}?rev=${shown.rev}`;
+  const viewPath = href(locale, `/projects/${p.id}`);
+  const dateFmt = new Intl.DateTimeFormat(locale === "en" ? "en-US" : "id-ID", { dateStyle: "medium", timeZone: "UTC" });
 
   return (
     <div className="flex h-dvh flex-col">
@@ -41,12 +46,34 @@ export default async function ProjectViewer({ params }: Props) {
           {t.status[p.status]}
         </span>
         <a href={src} target="_blank" rel="noopener" className="btn h-8 px-3 text-xs">
-          {t.openFull}
+          {shown.format === "pptx" ? t.download : t.openFull}
         </a>
       </header>
-      <iframe src={src} title={title} className="w-full flex-1 border-0 bg-surface">
-        {t.pdfFallback}
-      </iframe>
+      {p.versions.length > 1 && (
+        <nav aria-label={t.versions} className="flex shrink-0 items-center gap-2 overflow-x-auto border-b border-line px-4 py-2 text-xs">
+          <span className="text-muted">{t.versions}</span>
+          {p.versions.map((v, i) => (
+            <Link
+              key={v.rev}
+              href={`${viewPath}?rev=${v.rev}`}
+              aria-current={v.rev === shown.rev ? "page" : undefined}
+              className={`tabular whitespace-nowrap rounded-full border px-2.5 py-0.5 ${
+                v.rev === shown.rev ? "border-accent text-fg" : "border-line text-muted hover:text-fg"
+              }`}
+            >
+              v{v.rev} · {v.format.toUpperCase()} · {dateFmt.format(new Date(v.createdAt))}
+              {i === 0 ? ` · ${t.current}` : ""}
+            </Link>
+          ))}
+        </nav>
+      )}
+      {shown.format === "pptx" ? (
+        <PptxViewer src={src} title={title} loading={t.pptxLoading} failed={t.pptxFailed} />
+      ) : (
+        <iframe src={src} title={title} className="w-full flex-1 border-0 bg-surface">
+          {t.pdfFallback}
+        </iframe>
+      )}
     </div>
   );
 }

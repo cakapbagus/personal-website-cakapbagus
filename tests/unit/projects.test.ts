@@ -54,6 +54,30 @@ describe("partitionResources", () => {
   });
 });
 
+describe("versions", () => {
+  const root = "a".repeat(32);
+  it("groups files by root; newest rev is current; accepts PPTX", () => {
+    const v1 = { ...base, asset_id: root, public_id: "old", context: { custom: { title_en: "Old" } } };
+    const v2: CloudResource = {
+      ...base,
+      asset_id: "b".repeat(32),
+      public_id: "new.pptx",
+      resource_type: "raw",
+      format: undefined,
+      context: { custom: { title_en: "New", root, rev: "2" } },
+    };
+    const { usable } = partitionResources([v1, v2]);
+    expect(usable).toHaveLength(1);
+    expect(usable[0]).toMatchObject({ id: root, format: "pptx", title: { en: "New" } });
+    expect(usable[0].versions.map((v) => v.rev)).toEqual([2, 1]);
+  });
+  it("links a replacement via context", () => {
+    expect(buildContext({ titleEn: "A", titleId: "A", date: "2026-12", status: "completed", visibility: "public" }, { root: "r", rev: 2 })).toMatch(
+      /\|root=r\|rev=2$/,
+    );
+  });
+});
+
 describe("parseMeta", () => {
   const ok = { titleEn: " Gate  System ", titleId: "", date: "2026-12", status: "on_hold", visibility: "public" };
   it("normalizes valid input", () => {

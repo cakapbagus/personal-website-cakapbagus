@@ -16,14 +16,37 @@ export type CloudResource = {
   context?: { custom?: Record<string, string> };
 };
 
-export type Project = {
+export const FORMATS = ["pdf", "pptx"] as const;
+export type Format = (typeof FORMATS)[number];
+
+export const MIME: Record<Format, string> = {
+  pdf: "application/pdf",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+};
+
+/** One uploaded source file. A project keeps every version; the highest `rev` is current. */
+export type Version = {
+  /** Cloudinary asset_id of this file. */
   id: string;
   publicId: string;
+  rev: number;
+  format: Format;
+  createdAt: string;
+};
+
+export type Project = {
+  /** Stable id: the asset_id of the first upload. Does not change when the source is replaced. */
+  id: string;
+  /** Current version's public id. */
+  publicId: string;
+  format: Format;
   title: { en: string; id: string };
   /** YYYY-MM */
   date: string;
   status: Status;
   visibility: Visibility;
+  /** Newest first. The first entry is the current source. */
+  versions: Version[];
 };
 
 export type ProjectMeta = {
@@ -56,45 +79,92 @@ export function escapeContext(value: string): string {
   return value.replace(/([=|\\])/g, "\\$1");
 }
 
-export function buildContext(m: ProjectMeta): string {
-  return [
+/** `link` ties a replacement file to its project: root = project id, rev = version number. */
+export function buildContext(m: ProjectMeta, link?: { root: string; rev: number }): string {
+  const parts = [
     `title_en=${escapeContext(m.titleEn)}`,
     `title_id=${escapeContext(m.titleId)}`,
     `date=${m.date}`,
     `status=${m.status}`,
     `visibility=${m.visibility}`,
-  ].join("|");
+  ];
+  if (link) parts.push(`root=${link.root}`, `rev=${link.rev}`);
+  return parts.join("|");
 }
 
 function baseName(publicId: string): string {
   return publicId.split("/").pop() ?? publicId;
 }
 
-export function toProject(r: CloudResource): Project {
+/** PDFs are images in Cloudinary; PPTX files are raw and carry their extension in the public id. */
+export function formatOf(r: CloudResource): Format | null {
+  if (r.resource_type === "image" && r.format === "pdf") return "pdf";
+  if (r.resource_type === "raw" && /\.pptx$/i.test(r.public_id)) return "pptx";
+  return null;
+}
+
+function rootOf(r: CloudResource): string {
+  const root = r.context?.custom?.root;
+  return root && /^[a-f0-9]{32}$/.test(root) ? root : r.asset_id;
+}
+
+function revOf(r: CloudResource): number {
+  const n = Number(r.context?.custom?.rev);
+  return Number.isInteger(n) && n >= 1 ? n : 1;
+}
+
+function toVersion(r: CloudResource, format: Format): Version {
+  return { id: r.asset_id, publicId: r.public_id, rev: revOf(r), format, createdAt: r.created_at };
+}
+
+function byNewest(a: Version, b: Version) {
+  return b.rev - a.rev || b.createdAt.localeCompare(a.createdAt);
+}
+
+/** Builds a project from its current (newest) file. Metadata is read from that file only. */
+export function toProject(r: CloudResource, history: CloudResource[] = [r]): Project {
   const c = r.context?.custom ?? {};
-  const fallback = r.display_name?.trim() || baseName(r.public_id);
+  const fallback = (r.display_name?.trim() || baseName(r.public_id)).replace(/\.pptx$/i, "");
   const en = c.title_en?.trim() || fallback;
+  const versions = history
+    .map((h) => ({ h, f: formatOf(h) }))
+    .filter((x): x is { h: CloudResource; f: Format } => x.f !== null)
+    .map((x) => toVersion(x.h, x.f))
+    .sort(byNewest);
   return {
-    id: r.asset_id,
+    id: rootOf(r),
     publicId: r.public_id,
+    format: formatOf(r) ?? "pdf",
     title: { en, id: c.title_id?.trim() || en },
     date: isYearMonth(c.date) ? c.date : r.created_at.slice(0, 7),
     status: isStatus(c.status) ? c.status : "not_started",
     // Missing or unknown visibility is treated as private: fail closed.
     visibility: c.visibility === "public" ? "public" : "private",
+    versions,
   };
 }
 
-/** Only authenticated PDFs are served; anything else is reported, not shown. */
+/** Only authenticated PDF and PPTX files are served. Files sharing a root are versions of one project. */
 export function partitionResources(resources: CloudResource[]): { usable: Project[]; skipped: CloudResource[] } {
-  const usable: Project[] = [];
+  const groups = new Map<string, CloudResource[]>();
   const skipped: CloudResource[] = [];
   for (const r of resources) {
-    if (r.resource_type === "image" && r.type === "authenticated" && r.format === "pdf") usable.push(toProject(r));
-    else skipped.push(r);
+    if (r.type === "authenticated" && formatOf(r)) {
+      const root = rootOf(r);
+      groups.set(root, [...(groups.get(root) ?? []), r]);
+    } else skipped.push(r);
   }
+  const usable = [...groups.values()].map((files) => {
+    const newest = [...files].sort((a, b) => revOf(b) - revOf(a) || b.created_at.localeCompare(a.created_at))[0];
+    return toProject(newest, files);
+  });
   usable.sort((a, b) => b.date.localeCompare(a.date) || a.title.en.localeCompare(b.title.en));
   return { usable, skipped };
+}
+
+export function formatFromFilename(name: string): Format | null {
+  const ext = name.split(".").pop()?.toLowerCase();
+  return ext === "pdf" || ext === "pptx" ? ext : null;
 }
 
 export function normalizeTitle(input: unknown, max = 120): string | null {

@@ -4,10 +4,12 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Modal } from "./Modal";
 import { CodeBoxes } from "./CodeBoxes";
-import { editProject, lockPrivate, removeProject, requestUpload, unlockPrivate, uploadFinished } from "@/app/actions";
+import { editProject, lockPrivate, removeProject, removeVersion, requestUpload, unlockPrivate, uploadFinished } from "@/app/actions";
 import { fmt, type Dictionary } from "@/i18n/dictionaries";
 import { href, type Locale } from "@/i18n/config";
-import { STATUSES, type Status, type Visibility } from "@/lib/projects-core";
+import { STATUSES, formatFromFilename, type Status, type Visibility } from "@/lib/projects-core";
+
+const FILE_ACCEPT = ".pdf,.pptx,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation";
 
 export type Card = {
   id: string;
@@ -15,6 +17,8 @@ export type Card = {
   date: string;
   status: Status;
   visibility: Visibility;
+  /** Newest first. Display fields only. */
+  versions: { rev: number; format: string; createdAt: string }[];
 };
 
 type T = Dictionary["proj"];
@@ -47,6 +51,8 @@ function codeErrorText(res: CodeError, t: T) {
   if (res.error === "tooMany") return fmt(t.tooMany, { s: res.retryAfter ?? 60 });
   if (res.error === "invalid") return t.invalid;
   if (res.error === "meta") return t.metaInvalid;
+  if (res.error === "format") return t.notSupported;
+  if (res.error === "last") return t.lastVersion;
   return t.serverError;
 }
 
@@ -341,6 +347,58 @@ function readMeta(fd: FormData) {
   };
 }
 
+/** Client-side check; the server checks the extension again when issuing the upload ticket. */
+function fileProblem(file: unknown, t: T): string | null {
+  if (!(file instanceof File) || file.size === 0 || !formatFromFilename(file.name)) return t.notSupported;
+  if (file.size > MAX_BYTES) return fmt(t.tooLarge, { mb: MB });
+  return null;
+}
+
+/** Gets a ticket, uploads straight to Cloudinary, then refreshes the list. Returns an error message or null. */
+async function uploadSource(
+  form: HTMLFormElement,
+  fd: FormData,
+  file: File,
+  replaceId: string | undefined,
+  setProgress: (p: number | null) => void,
+  t: T,
+): Promise<string | null> {
+  setProgress(0);
+  const res = await requestUpload(String(fd.get("uploadCode") ?? ""), readMeta(fd), file.name, replaceId);
+  if (!res.ok) {
+    setProgress(null);
+    if (res.error === "invalid") (form.elements.namedItem("uploadCode") as HTMLInputElement | null)?.select();
+    return res.error === "format" ? t.notSupported : codeErrorText(res, t);
+  }
+
+  const body = new FormData();
+  for (const [k, v] of Object.entries(res.ticket.fields)) body.append(k, v);
+  body.append("file", file);
+
+  const uploaded = await new Promise<{ public_id: string; version: number; signature: string } | null>((resolve) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", res.ticket.url);
+    xhr.upload.onprogress = (ev) => ev.lengthComputable && setProgress(Math.round((ev.loaded / ev.total) * 100));
+    xhr.onload = () => {
+      try {
+        resolve(xhr.status >= 200 && xhr.status < 300 ? JSON.parse(xhr.responseText) : null);
+      } catch {
+        resolve(null);
+      }
+    };
+    xhr.onerror = () => resolve(null);
+    xhr.send(body);
+  });
+
+  if (!uploaded) {
+    setProgress(null);
+    return t.serverError;
+  }
+  await uploadFinished(uploaded.public_id, String(uploaded.version), uploaded.signature);
+  setProgress(null);
+  return null;
+}
+
 function UploadForm({ t, onDone }: { t: T; onDone: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
@@ -351,45 +409,10 @@ function UploadForm({ t, onDone }: { t: T; onDone: () => void }) {
     const form = e.currentTarget;
     const fd = new FormData(form);
     const file = fd.get("file");
-    if (!(file instanceof File) || file.size === 0 || (file.type && file.type !== "application/pdf") || !/\.pdf$/i.test(file.name)) {
-      return setError(t.notPdf);
-    }
-    if (file.size > MAX_BYTES) return setError(fmt(t.tooLarge, { mb: MB }));
-
-    setProgress(0);
-    const res = await requestUpload(String(fd.get("uploadCode") ?? ""), readMeta(fd));
-    if (!res.ok) {
-      setProgress(null);
-      setError(codeErrorText(res, t));
-      if (res.error === "invalid") (form.elements.namedItem("uploadCode") as HTMLInputElement | null)?.select();
-      return;
-    }
-
-    const body = new FormData();
-    for (const [k, v] of Object.entries(res.ticket.fields)) body.append(k, v);
-    body.append("file", file);
-
-    const uploaded = await new Promise<{ public_id: string; version: number; signature: string } | null>((resolve) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open("POST", res.ticket.url);
-      xhr.upload.onprogress = (ev) => ev.lengthComputable && setProgress(Math.round((ev.loaded / ev.total) * 100));
-      xhr.onload = () => {
-        try {
-          resolve(xhr.status >= 200 && xhr.status < 300 ? JSON.parse(xhr.responseText) : null);
-        } catch {
-          resolve(null);
-        }
-      };
-      xhr.onerror = () => resolve(null);
-      xhr.send(body);
-    });
-
-    if (!uploaded) {
-      setProgress(null);
-      return setError(t.serverError);
-    }
-    await uploadFinished(uploaded.public_id, String(uploaded.version), uploaded.signature);
-    setProgress(null);
+    const problem = fileProblem(file, t);
+    if (problem || !(file instanceof File)) return setError(problem);
+    const err = await uploadSource(form, fd, file, undefined, setProgress, t);
+    if (err) return setError(err);
     onDone();
   }
 
@@ -404,7 +427,7 @@ function UploadForm({ t, onDone }: { t: T; onDone: () => void }) {
           id="file"
           name="file"
           type="file"
-          accept="application/pdf,.pdf"
+          accept={FILE_ACCEPT}
           required
           aria-describedby="file-hint"
           className="block w-full text-sm text-muted file:mr-3 file:rounded-md file:border-0 file:bg-surface-2 file:px-3 file:py-2 file:text-sm file:text-fg hover:file:bg-line"
@@ -441,19 +464,46 @@ function UploadForm({ t, onDone }: { t: T; onDone: () => void }) {
 }
 
 function ManageForm({ card, locale, t, onDone }: { card: Card; locale: Locale; t: T; onDone: () => void }) {
-  const [mode, setMode] = useState<"edit" | "delete">("edit");
+  const [mode, setMode] = useState<"edit" | "versions" | "delete">("edit");
+  const [rev, setRev] = useState<number>(card.versions[1]?.rev ?? card.versions[0]?.rev ?? 1);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [progress, setProgress] = useState<number | null>(null);
   const [typed, setTyped] = useState("");
   const title = card.title[locale];
+  // With a single version there is nothing to delete here, so no code or button is needed.
+  const onlyVersion = mode === "versions" && card.versions.length < 2;
 
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setError(null);
+    if (onlyVersion) return;
     const form = e.currentTarget;
     const fd = new FormData(form);
     const code = String(fd.get("uploadCode") ?? "");
     if (mode === "delete" && typed.trim() !== title) return setError(t.deleteMismatch);
+
+    if (mode === "versions") {
+      setPending(true);
+      const res = await removeVersion(code, card.id, rev);
+      setPending(false);
+      if (res.ok) return onDone();
+      setError(codeErrorText(res, t));
+      if (res.error === "invalid") (form.elements.namedItem("uploadCode") as HTMLInputElement | null)?.select();
+      return;
+    }
+
+    // A chosen file replaces the source. The upload carries the edited metadata and the old file stays in history.
+    const file = fd.get("file");
+    if (mode === "edit" && file instanceof File && file.size > 0) {
+      const problem = fileProblem(file, t);
+      if (problem) return setError(problem);
+      setPending(true);
+      const err = await uploadSource(form, fd, file, card.id, setProgress, t);
+      setPending(false);
+      if (err) return setError(err);
+      return onDone();
+    }
 
     setPending(true);
     const res = mode === "edit" ? await editProject(code, card.id, readMeta(fd)) : await removeProject(code, card.id);
@@ -466,7 +516,7 @@ function ManageForm({ card, locale, t, onDone }: { card: Card; locale: Locale; t
   return (
     <form onSubmit={submit} className="space-y-4" noValidate>
       <div role="tablist" className="flex gap-1 rounded-lg bg-bg p-1">
-        {(["edit", "delete"] as const).map((m) => (
+        {(["edit", "versions", "delete"] as const).map((m) => (
           <button
             key={m}
             type="button"
@@ -478,13 +528,57 @@ function ManageForm({ card, locale, t, onDone }: { card: Card; locale: Locale; t
             }}
             className={`flex-1 rounded-md px-3 py-1.5 text-sm transition-colors ${mode === m ? "bg-surface-2 text-fg" : "text-muted hover:text-fg"}`}
           >
-            {m === "edit" ? t.edit : t.delete}
+            {m === "edit" ? t.edit : m === "versions" ? t.versions : t.delete}
           </button>
         ))}
       </div>
 
       {mode === "edit" ? (
-        <MetaFields t={t} defaults={card} />
+        <>
+          <MetaFields t={t} defaults={card} />
+          <div>
+            <label htmlFor="replace-file" className="mb-1.5 block text-sm">
+              {t.replaceFile}
+            </label>
+            <input
+              id="replace-file"
+              name="file"
+              type="file"
+              accept={FILE_ACCEPT}
+              aria-describedby="replace-hint"
+              className="block w-full text-sm text-muted file:mr-3 file:rounded-md file:border-0 file:bg-surface-2 file:px-3 file:py-2 file:text-sm file:text-fg hover:file:bg-line"
+            />
+            <p id="replace-hint" className="mt-1.5 text-xs text-muted">
+              {fmt(t.replaceHint, { mb: MB })}
+            </p>
+          </div>
+        </>
+      ) : mode === "versions" ? (
+        card.versions.length < 2 ? (
+          <p className="text-sm text-muted">{t.lastVersion}</p>
+        ) : (
+          <fieldset>
+            <legend className="mb-1.5 text-sm">{t.deleteVersionLead}</legend>
+            <div className="space-y-2">
+              {card.versions.map((v, i) => (
+                <label
+                  key={v.rev}
+                  className="tabular flex cursor-pointer items-center gap-3 rounded-lg border border-line bg-bg px-3 py-2 text-sm has-[:checked]:border-danger"
+                >
+                  <input
+                    type="radio"
+                    name="rev"
+                    checked={rev === v.rev}
+                    onChange={() => setRev(v.rev)}
+                    className="accent-[var(--color-danger)]"
+                  />
+                  v{v.rev} · {v.format.toUpperCase()} · {v.createdAt.slice(0, 10)}
+                  {i === 0 ? ` · ${t.current}` : ""}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        )
       ) : (
         <>
           <p className="text-sm text-muted">{t.deleteLead}</p>
@@ -493,22 +587,28 @@ function ManageForm({ card, locale, t, onDone }: { card: Card; locale: Locale; t
         </>
       )}
 
-      <div>
-        <label htmlFor="manage-code" className="mb-1.5 block text-sm">
-          {t.uploadCodeLabel}
-        </label>
-        <UploadCodeField id="manage-code" />
-        <p id="manage-code-hint" className="mt-1.5 text-xs text-muted">
-          {t.uploadCodeHint}
-        </p>
-      </div>
+      {!onlyVersion && (
+        <div>
+          <label htmlFor="manage-code" className="mb-1.5 block text-sm">
+            {t.uploadCodeLabel}
+          </label>
+          <UploadCodeField id="manage-code" />
+          <p id="manage-code-hint" className="mt-1.5 text-xs text-muted">
+            {t.uploadCodeHint}
+          </p>
+        </div>
+      )}
 
       <p role="alert" className="min-h-5 text-sm text-danger">
         {error}
       </p>
-      {mode === "edit" ? (
+      {onlyVersion ? null : mode === "edit" ? (
         <button type="submit" disabled={pending} className="btn btn-primary w-full">
-          {pending ? t.saving : t.save}
+          {progress !== null ? fmt(t.uploading, { p: progress }) : pending ? t.saving : t.save}
+        </button>
+      ) : mode === "versions" ? (
+        <button type="submit" disabled={pending || card.versions.length < 2} className="btn btn-danger w-full">
+          {pending ? t.deleting : fmt(t.deleteVersion, { rev })}
         </button>
       ) : (
         <button type="submit" disabled={pending || typed.trim() !== title} className="btn btn-danger w-full">

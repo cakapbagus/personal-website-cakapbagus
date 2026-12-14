@@ -78,10 +78,11 @@ export function CodeBoxes({
               else if (e.key === "ArrowRight" && i < LEN - 1) inputs.current[i + 1]?.focus();
             }}
             onFocus={(e) => e.target.select()}
+            type="password"
             inputMode="text"
             autoCapitalize="characters"
             autoCorrect="off"
-            autoComplete={i === 0 ? "one-time-code" : "off"}
+            autoComplete="off"
             spellCheck={false}
             maxLength={2}
             autoFocus={i === 0}

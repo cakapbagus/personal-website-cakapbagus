@@ -27,7 +27,14 @@ export default async function ProjectsPage({ params }: Props) {
   const t = getDictionary(locale).proj;
   const [projects, unlocked] = await Promise.all([listProjects(), hasPrivateAccess()]);
   // Only display fields reach the client: no public IDs or URLs.
-  const cards = projects.map(({ id, title, date, status, visibility }) => ({ id, title, date, status, visibility }));
+  const cards = projects.map(({ id, title, date, status, visibility, versions }) => ({
+    id,
+    title,
+    date,
+    status,
+    visibility,
+    versions: versions.map(({ rev, format, createdAt }) => ({ rev, format, createdAt })),
+  }));
 
   return (
     <>
