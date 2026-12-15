@@ -6,6 +6,7 @@ import { findProject } from "@/lib/cloudinary";
 import { href, isLocale } from "@/i18n/config";
 import { getDictionary } from "@/i18n/dictionaries";
 import { PptxViewer } from "@/components/PptxViewer";
+import { PdfViewer } from "@/components/PdfViewer";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { robots: { index: false, follow: false } };
@@ -76,9 +77,13 @@ export default async function ProjectViewer({ params, searchParams }: Props) {
           labels={{ present: t.present, exit: t.exitPresent, prev: t.prevSlide, next: t.nextSlide }}
         />
       ) : (
-        <iframe src={src} title={title} className="w-full flex-1 border-0 bg-surface">
-          {t.pdfFallback}
-        </iframe>
+        <PdfViewer
+          src={src}
+          title={title}
+          fallback={t.pdfFallback}
+          failed={t.pdfPresentFailed}
+          labels={{ present: t.present, exit: t.exitPresent, prev: t.prevSlide, next: t.nextSlide }}
+        />
       )}
     </div>
   );

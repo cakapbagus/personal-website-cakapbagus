@@ -1,8 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-
-type Labels = { present: string; exit: string; prev: string; next: string };
+import { PresentButton, PresentShell, usePresenting, type Direction, type PresentLabels } from "./PresentShell";
 
 /** The parts of pptx-preview's previewer that we use (its typings omit most of them). */
 type Previewer = {
@@ -59,13 +58,13 @@ export function PptxViewer({
   title: string;
   loading: string;
   failed: string;
-  labels: Labels;
+  labels: PresentLabels;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const bufRef = useRef<ArrayBuffer | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
   const [ratio, setRatio] = useState(16 / 9);
-  const [presenting, setPresenting] = useState(false);
+  const { presenting, start, stop } = usePresenting();
 
   useEffect(() => {
     const el = host.current;
@@ -103,40 +102,9 @@ export function PptxViewer({
     };
   }, [src]);
 
-  const start = useCallback(() => {
-    // Keep Space/Enter from re-activating the button that opened the show.
-    (document.activeElement as HTMLElement | null)?.blur();
-    setPresenting(true);
-    // Whole page goes fullscreen and the fixed stage covers it. Where that is refused (iOS), the overlay alone is used.
-    document.documentElement.requestFullscreen?.().catch(() => {});
-  }, []);
-
-  const stop = useCallback(() => {
-    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
-    setPresenting(false);
-  }, []);
-
-  useEffect(() => {
-    if (!presenting) return;
-    const onFs = () => {
-      if (!document.fullscreenElement) setPresenting(false);
-    };
-    document.addEventListener("fullscreenchange", onFs);
-    return () => document.removeEventListener("fullscreenchange", onFs);
-  }, [presenting]);
-
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-surface">
-      {state === "ready" && (
-        <div className="flex shrink-0 justify-end border-b border-line px-4 py-2">
-          <button type="button" onClick={start} className="btn btn-primary h-8 px-3 text-xs">
-            <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
-              <path d="M6 4l10 6-10 6z" fill="currentColor" />
-            </svg>
-            {labels.present}
-          </button>
-        </div>
-      )}
+      {state === "ready" && <PresentButton label={labels.present} onClick={start} />}
       <div className="relative flex-1 overflow-auto">
         {state === "loading" && (
           <p role="status" className="absolute inset-x-0 top-10 text-center text-sm text-muted">
@@ -150,13 +118,13 @@ export function PptxViewer({
         )}
         <div ref={host} aria-label={title} className="mx-auto w-full max-w-5xl p-4" />
       </div>
-      {presenting && bufRef.current && <Stage buf={bufRef.current} ratio={ratio} title={title} labels={labels} onExit={stop} />}
+      {presenting && bufRef.current && <PptxStage buf={bufRef.current} ratio={ratio} title={title} labels={labels} onExit={stop} />}
     </div>
   );
 }
 
-/** Full-window slide show: one slide at a time, scaled to fit, driven by keyboard or buttons. */
-function Stage({
+/** Full-window slide show: one slide at a time, driven by pptx-preview's "slide" mode. */
+function PptxStage({
   buf,
   ratio,
   title,
@@ -166,18 +134,16 @@ function Stage({
   buf: ArrayBuffer;
   ratio: number;
   title: string;
-  labels: Labels;
+  labels: PresentLabels;
   onExit: () => void;
 }) {
-  const stage = useRef<HTMLDivElement>(null);
   const mount = useRef<HTMLDivElement>(null);
   const pv = useRef<Previewer | null>(null);
-  const [scale, setScale] = useState(1);
   const [index, setIndex] = useState(0);
   const [count, setCount] = useState(0);
   const height = Math.round(SLIDE_WIDTH / ratio);
 
-  const go = useCallback((dir: 1 | -1 | "first" | "last") => {
+  const go = useCallback((dir: Direction) => {
     const p = pv.current;
     if (!p) return;
     if (dir === 1) p.renderNextSlide();
@@ -223,82 +189,17 @@ function Stage({
     };
   }, [buf, height]);
 
-  useEffect(() => {
-    const el = stage.current;
-    if (!el) return;
-    const fit = () => setScale(Math.min(el.clientWidth / SLIDE_WIDTH, el.clientHeight / height));
-    fit();
-    const ro = new ResizeObserver(fit);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [height]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") return onExit();
-      // Let a focused video/audio keep Space and the arrow keys for its own seeking and play/pause.
-      if (e.target instanceof HTMLMediaElement) return;
-      switch (e.key) {
-        case "ArrowRight":
-        case "ArrowDown":
-        case "PageDown":
-        case " ":
-        case "Enter":
-          e.preventDefault();
-          return go(1);
-        case "ArrowLeft":
-        case "ArrowUp":
-        case "PageUp":
-        case "Backspace":
-          e.preventDefault();
-          return go(-1);
-        case "Home":
-          e.preventDefault();
-          return go("first");
-        case "End":
-          e.preventDefault();
-          return go("last");
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [go, onExit]);
-
-  const nav = "grid size-9 place-items-center rounded-full text-white/80 transition-colors hover:bg-white/15 hover:text-white";
-
   return (
-    <div
-      ref={stage}
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
-      className="group fixed inset-0 z-50 overflow-hidden bg-black [&_.pptx-preview-wrapper-next]:hidden [&_.pptx-preview-wrapper-pagination]:hidden"
-    >
-      <div
-        ref={mount}
-        className="absolute left-1/2 top-1/2"
-        style={{ width: SLIDE_WIDTH, height, transform: `translate(-50%, -50%) scale(${scale})` }}
-      />
-      <div className="absolute inset-x-0 bottom-3 flex justify-center opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
-        <div className="flex items-center gap-1 rounded-full bg-black/70 px-2 py-1 text-xs text-white backdrop-blur">
-          <button type="button" aria-label={labels.prev} onClick={() => go(-1)} className={nav}>
-            <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
-              <path d="M12 4l-6 6 6 6" stroke="currentColor" strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
-          <span className="tabular min-w-12 text-center font-mono">
-            {count ? index + 1 : "–"} / {count || "–"}
-          </span>
-          <button type="button" aria-label={labels.next} onClick={() => go(1)} className={nav}>
-            <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
-              <path d="M8 4l6 6-6 6" stroke="currentColor" strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
-          <button type="button" onClick={onExit} className="ml-1 rounded-full px-3 py-1.5 text-white/80 transition-colors hover:bg-white/15 hover:text-white">
-            {labels.exit}
-          </button>
-        </div>
-      </div>
-    </div>
+    <PresentShell
+      title={title}
+      labels={labels}
+      width={SLIDE_WIDTH}
+      height={height}
+      mountRef={mount}
+      count={count}
+      index={index}
+      onNav={go}
+      onExit={onExit}
+    />
   );
 }

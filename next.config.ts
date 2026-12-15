@@ -10,7 +10,8 @@ const csp = [
   "font-src 'self'",
   "connect-src 'self' https://api.cloudinary.com",
   "frame-src 'self'",
-  "object-src 'none'",
+  // Chrome's built-in PDF viewer renders through an <embed>, which `object-src 'none'` blocks (blank gray frame).
+  "object-src 'self'",
   "base-uri 'self'",
   "form-action 'self'",
   "frame-ancestors 'self'",

@@ -56,6 +56,7 @@ const en = {
     back: "Back to projects",
     openFull: "Open full screen",
     pdfFallback: "Your browser can't show the PDF here.",
+    pdfPresentFailed: "The PDF can't be presented here. Use Open full screen instead.",
 
     privateTitle: "Private project",
     privateLead: "Enter the 6-character access code to open “{title}”.",
@@ -172,6 +173,7 @@ const id: Dictionary = {
     back: "Kembali ke daftar proyek",
     openFull: "Buka layar penuh",
     pdfFallback: "Browser Anda tidak bisa menampilkan PDF di sini.",
+    pdfPresentFailed: "PDF tidak bisa dipresentasikan di sini. Gunakan Buka layar penuh.",
 
     privateTitle: "Proyek privat",
     privateLead: "Masukkan kode akses 6 karakter untuk membuka “{title}”.",
