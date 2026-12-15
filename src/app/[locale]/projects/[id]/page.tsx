@@ -68,7 +68,13 @@ export default async function ProjectViewer({ params, searchParams }: Props) {
         </nav>
       )}
       {shown.format === "pptx" ? (
-        <PptxViewer src={src} title={title} loading={t.pptxLoading} failed={t.pptxFailed} />
+        <PptxViewer
+          src={src}
+          title={title}
+          loading={t.pptxLoading}
+          failed={t.pptxFailed}
+          labels={{ present: t.present, exit: t.exitPresent, prev: t.prevSlide, next: t.nextSlide }}
+        />
       ) : (
         <iframe src={src} title={title} className="w-full flex-1 border-0 bg-surface">
           {t.pdfFallback}
