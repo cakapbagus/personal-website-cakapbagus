@@ -5,6 +5,8 @@ const csp = [
   "script-src 'self' 'unsafe-inline'" + (process.env.NODE_ENV === "development" ? " 'unsafe-eval'" : ""),
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
+  // pptx-preview turns embedded video/audio in a PPTX into blob: URLs.
+  "media-src 'self' data: blob:",
   "font-src 'self'",
   "connect-src 'self' https://api.cloudinary.com",
   "frame-src 'self'",

@@ -24,6 +24,20 @@ export function PptxViewer({ src, title, loading, failed }: { src: string; title
         const width = Math.max(320, Math.min(el.clientWidth, 1280));
         previewer = init(el, { width, height: Math.round((width * 9) / 16), mode: "list" });
         await (previewer as unknown as { preview: (b: ArrayBuffer) => Promise<unknown> }).preview(buf);
+        // pptx-preview builds bare <video>/<audio> elements from embedded media.
+        // Tailwind preflight's `video { max-width: 100% }` collapses them to 0px because the
+        // absolutely-positioned wrapper has no width, so pin the size the library asked for.
+        el.querySelectorAll<HTMLMediaElement>("video, audio").forEach((media) => {
+          media.setAttribute("controls", "controls");
+          media.setAttribute("playsinline", "");
+          media.setAttribute("webkit-playsinline", "");
+          media.style.maxWidth = "none";
+          if (media instanceof HTMLVideoElement) {
+            media.preload = "metadata";
+            if (media.width) media.style.width = `${media.width}px`;
+            if (media.height) media.style.height = `${media.height}px`;
+          }
+        });
         if (!cancelled) setState("ready");
       } catch (e) {
         console.error("[PptxViewer]", e);
@@ -34,6 +48,10 @@ export function PptxViewer({ src, title, loading, failed }: { src: string; title
     return () => {
       cancelled = true;
       previewer?.destroy?.();
+      // The library never revokes the object URLs it makes for embedded media.
+      el.querySelectorAll<HTMLMediaElement>("video, audio").forEach((media) => {
+        if (media.src.startsWith("blob:")) URL.revokeObjectURL(media.src);
+      });
       el.replaceChildren();
     };
   }, [src]);
